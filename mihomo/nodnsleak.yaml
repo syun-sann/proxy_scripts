@@ -92,31 +92,39 @@ dns:
   proxy-server-nameserver:
     - https://radar.rlose.com/api-query
     - https://zone.rlose.com:39933/api-query
-  # 3. 直连网站 DNS（对应 Shadowrocket 的 dns-server，仅解析命中 DIRECT 规则的域名）
+  # 3. 直连网站 DNS（macOS TUN 劫持 53 端口后用 system 会自环导致全部 DIRECT 报 Other error，须用纯 IP）
   direct-nameserver:
-    - system
+    - 223.5.5.5
+    - 119.29.29.29
   # 4. 代理侧/兜底 DoH（IP 型 DoH 免受国内 DNS 污染，配合 respect-rules: true 走代理）
   nameserver:
     - https://1.1.1.1/dns-query
     - https://8.8.8.8/dns-query
-  # 5. 防止 fake-ip-filter 中的局域网/门户/NTP 查询泄露到外部 DoH
+  # 5. 国内及 fake-ip-filter 中的局域网/门户/NTP/STUN 查询走国内 DNS，不泄露到外部 DoH
   #    注意：Mihomo 的 nameserver-policy 中，geosite: 与域名不可混写在同一 key，且每个域名需独立成 key
   nameserver-policy:
-    "geosite:private": &dns_system
-      - system
-    "+.lan": *dns_system
-    "+.local": *dns_system
-    "+.home.arpa": *dns_system
-    "+.localdomain": *dns_system
-    "captive.apple.com": *dns_system
-    "wxh.wo.cn": *dns_system
-    "+.msftconnecttest.com": *dns_system
-    "+.msftncsi.com": *dns_system
-    "time.apple.com": *dns_system
-    "time.*.com": *dns_system
-    "ntp.*.com": *dns_system
-    "+.pool.ntp.org": *dns_system
-    "+.ntp.org.cn": *dns_system
+    "geosite:cn": &dns_cn
+      - 223.5.5.5
+      - 119.29.29.29
+    "geosite:private": *dns_cn
+    "+.lan": *dns_cn
+    "+.local": *dns_cn
+    "+.home.arpa": *dns_cn
+    "+.localdomain": *dns_cn
+    "localhost.ptlogin2.qq.com": *dns_cn
+    "localhost.sec.qq.com": *dns_cn
+    "captive.apple.com": *dns_cn
+    "wxh.wo.cn": *dns_cn
+    "+.msftconnecttest.com": *dns_cn
+    "+.msftncsi.com": *dns_cn
+    "time.apple.com": *dns_cn
+    "time.*.com": *dns_cn
+    "ntp.*.com": *dns_cn
+    "+.pool.ntp.org": *dns_cn
+    "+.ntp.org.cn": *dns_cn
+    "+.stun.*.*": *dns_cn
+    "+.stun.*.*.*": *dns_cn
+    "+.stun.*.*.*.*": *dns_cn
 
 hosts:
   localhost: 127.0.0.1
@@ -148,89 +156,84 @@ _fallback_base: &fallback_base
   timeout: 5000
 
 proxy-groups:
-  - name: PROXY
+  # Service groups (Aligned 1:1 with shadowrocket/nodnsleak.conf; first item is default)
+  - name: AI
+    type: select
+    use:
+      - Airport
+    proxies:
+      - 🇯🇵FALLBACK
+      - 🇸🇬FALLBACK
+      - 🇺🇸FALLBACK
+      - 🇹🇼FALLBACK
+      - DIRECT
+
+  - name: YOUTUBE
     type: select
     use:
       - Airport
     proxies:
       - 🇭🇰FALLBACK
-      - DIRECT
       - 🇸🇬FALLBACK
       - 🇯🇵FALLBACK
       - 🇺🇸FALLBACK
       - 🇹🇼FALLBACK
-
-  # Service groups (first item is the default selection, matching policy-select-name)
-  - name: AI
-    type: select
-    proxies:
-      - 🇯🇵FALLBACK
-      - 🇸🇬FALLBACK
-      - 🇺🇸FALLBACK
-      - 🇹🇼FALLBACK
-      - PROXY
       - DIRECT
-
-  - name: YOUTUBE
-    type: select
-    proxies:
-      - PROXY
-      - DIRECT
-      - 🇭🇰FALLBACK
-      - 🇸🇬FALLBACK
-      - 🇯🇵FALLBACK
-      - 🇺🇸FALLBACK
-      - 🇹🇼FALLBACK
 
   - name: TWITTER
     type: select
+    use:
+      - Airport
     proxies:
-      - PROXY
-      - DIRECT
       - 🇭🇰FALLBACK
       - 🇸🇬FALLBACK
       - 🇯🇵FALLBACK
       - 🇺🇸FALLBACK
       - 🇹🇼FALLBACK
+      - DIRECT
 
   - name: MICROSOFT
     type: select
+    use:
+      - Airport
     proxies:
-      - PROXY
-      - DIRECT
       - 🇭🇰FALLBACK
       - 🇸🇬FALLBACK
       - 🇯🇵FALLBACK
       - 🇺🇸FALLBACK
       - 🇹🇼FALLBACK
+      - DIRECT
 
   - name: ZOOM
     type: select
+    use:
+      - Airport
     proxies:
-      - PROXY
-      - DIRECT
       - 🇭🇰FALLBACK
       - 🇸🇬FALLBACK
       - 🇯🇵FALLBACK
       - 🇺🇸FALLBACK
       - 🇹🇼FALLBACK
+      - DIRECT
 
   - name: STEAM
     type: select
+    use:
+      - Airport
     proxies:
       - 🇭🇰FALLBACK
-      - PROXY
-      - DIRECT
       - 🇸🇬FALLBACK
       - 🇯🇵FALLBACK
       - 🇺🇸FALLBACK
       - 🇹🇼FALLBACK
+      - DIRECT
 
   - name: ICLOUD
     type: select
+    use:
+      - Airport
     proxies:
       - DIRECT
-      - PROXY
       - 🇭🇰FALLBACK
       - 🇸🇬FALLBACK
       - 🇯🇵FALLBACK
@@ -239,9 +242,10 @@ proxy-groups:
 
   - name: SPOTIFY
     type: select
+    use:
+      - Airport
     proxies:
       - DIRECT
-      - PROXY
       - 🇭🇰FALLBACK
       - 🇸🇬FALLBACK
       - 🇯🇵FALLBACK
@@ -250,9 +254,10 @@ proxy-groups:
 
   - name: BILIBILI
     type: select
+    use:
+      - Airport
     proxies:
       - DIRECT
-      - PROXY
       - 🇭🇰FALLBACK
       - 🇸🇬FALLBACK
       - 🇯🇵FALLBACK
@@ -261,14 +266,15 @@ proxy-groups:
 
   - name: FINAL
     type: select
+    use:
+      - Airport
     proxies:
-      - PROXY
-      - DIRECT
       - 🇭🇰FALLBACK
       - 🇸🇬FALLBACK
       - 🇯🇵FALLBACK
       - 🇺🇸FALLBACK
       - 🇹🇼FALLBACK
+      - DIRECT
 
   # Regional Fallback groups (auto-matched from Airport provider)
   - name: 🇸🇬FALLBACK
@@ -327,11 +333,7 @@ rule-providers:
     url: https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/BanAD.yaml
     path: ./ruleset/BanAD.yaml
 
-  # LAN & China Direct
-  LocalAreaNetwork:
-    <<: *pr_classical
-    url: https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/LocalAreaNetwork.yaml
-    path: ./ruleset/LocalAreaNetwork.yaml
+  # China Direct (LAN handled natively via GEOSITE,private + GEOIP,private,no-resolve)
   ChinaDomain:
     <<: *pr_classical
     url: https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/ChinaDomain.yaml
@@ -406,8 +408,9 @@ rules:
   - RULE-SET,BanProgramAD,REJECT
   - RULE-SET,BanAD,REJECT
 
-  # LAN & China Direct
-  - RULE-SET,LocalAreaNetwork,DIRECT
+  # LAN & China Direct (native GEOSITE/GEOIP private avoids classical IP-CIDR triggering 8.8.8.8 lookup)
+  - GEOSITE,private,DIRECT
+  - GEOIP,private,DIRECT,no-resolve
   - RULE-SET,ChinaDomain,DIRECT
   - RULE-SET,ChinaMedia,DIRECT
   - RULE-SET,ChinaCompanyIp,DIRECT,no-resolve
@@ -417,18 +420,15 @@ rules:
   - AND,((NETWORK,UDP),(DST-PORT,443),(RULE-SET,YouTube)),REJECT
   - RULE-SET,YouTube,YOUTUBE
 
-  # Custom & Service Rules (AI & Direct-defaulting groups above general QUIC block)
+  # Custom & Service Rules
   - RULE-SET,AI,AI
   - RULE-SET,CustomDirect,DIRECT
   - RULE-SET,iCloud,ICLOUD
   - RULE-SET,BiliBili,BILIBILI
   - RULE-SET,SteamCN,DIRECT
-  - RULE-SET,Spotify,SPOTIFY
-
-  # Block QUIC on remaining proxied traffic (avoid QUIC-over-TCP while keeping AI/Direct QUIC intact)
-  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
   - RULE-SET,Steam,STEAM
   - RULE-SET,Twitter,TWITTER
+  - RULE-SET,Spotify,SPOTIFY
   - RULE-SET,Microsoft,MICROSOFT
   - RULE-SET,Zoom,ZOOM
 
