@@ -11,7 +11,10 @@ allow-lan: false
 bind-address: "127.0.0.1"
 mode: rule
 log-level: info
-ipv6: false
+# Keep top-level ipv6 enabled so macOS TUN hijacks IPv6 routes (ipv6: false leaves
+# en0's native IPv6 default route exposed). DNS AAAA stays off (dns.ipv6: false) and
+# public IPv6 traffic is rejected in rules.
+ipv6: true
 unified-delay: true
 tcp-concurrent: true
 find-process-mode: strict
@@ -411,6 +414,8 @@ rules:
   # LAN & China Direct (native GEOSITE/GEOIP private avoids classical IP-CIDR triggering 8.8.8.8 lookup)
   - GEOSITE,private,DIRECT
   - GEOIP,private,DIRECT,no-resolve
+  # Fail-close all public IPv6 captured by TUN (prevents native IPv6 leaks on macOS)
+  - IP-CIDR6,::/0,REJECT,no-resolve
   - RULE-SET,ChinaDomain,DIRECT
   - RULE-SET,ChinaMedia,DIRECT
   - RULE-SET,ChinaCompanyIp,DIRECT,no-resolve
