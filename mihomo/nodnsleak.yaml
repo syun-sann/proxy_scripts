@@ -416,11 +416,8 @@ rules:
   - RULE-SET,ChinaCompanyIp,DIRECT,no-resolve
   - RULE-SET,ChinaIp,DIRECT,no-resolve
 
-  # Block QUIC on YouTube (matches block-quic intent without breaking direct/Zoom UDP)
-  - AND,((NETWORK,UDP),(DST-PORT,443),(RULE-SET,YouTube)),REJECT
-  - RULE-SET,YouTube,YOUTUBE
-
   # Custom & Service Rules
+  - RULE-SET,YouTube,YOUTUBE
   - RULE-SET,AI,AI
   - RULE-SET,CustomDirect,DIRECT
   - RULE-SET,iCloud,ICLOUD
