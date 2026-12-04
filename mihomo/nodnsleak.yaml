@@ -58,6 +58,17 @@ tun:
   auto-route: true
   auto-detect-interface: true
   strict-route: true
+  # 排除 Tailscale、链路本地、组播、ULA 及 OrbStack 网段
+  # 注意：刻意不排除 192.168.0.0/16 与 10.0.0.0/8，防止发往路由器 53 端口的 DNS 绕过 dns-hijack
+  route-exclude-address:
+    - 100.64.0.0/10
+    - 169.254.0.0/16
+    - 224.0.0.0/4
+    - 255.255.255.255/32
+    - 198.19.249.0/24
+    - fc00::/7
+    - fe80::/10
+    - ff00::/8
 
 dns:
   enable: true
@@ -67,19 +78,33 @@ dns:
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
   fake-ip-filter:
-    - "*.lan"
+    # 局域网 / 本地域名（+. 已涵盖子域与根域）
     - "+.lan"
-    - "*.local"
     - "+.local"
     - "+.home.arpa"
     - "+.localdomain"
     - "localhost.ptlogin2.qq.com"
     - "localhost.sec.qq.com"
+    # Tailscale MagicDNS / Docker / OrbStack 本地开发域名
+    - "+.ts.net"
+    - "+.docker.internal"
+    - "+.orb.local"
+    # 门户认证与网络连通性检测
     - "captive.apple.com"
     - "wxh.wo.cn"
     - "+.msftconnecttest.com"
     - "+.msftncsi.com"
-    - "time.apple.com"
+    # 苹果关键系统服务（APNs / 时间同步 / OCSP 证书校验 / 系统更新 / iMessage 注册；不碰 Apple Intelligence）
+    - "+.push.apple.com"
+    - "+.time.apple.com"
+    - "time.*.apple.com"
+    - "time-ios.apple.com"
+    - "ocsp.apple.com"
+    - "ocsp2.apple.com"
+    - "mesu.apple.com"
+    - "swscan.apple.com"
+    - "+.ess.apple.com"
+    # NTP 与 STUN
     - "time.*.com"
     - "ntp.*.com"
     - "+.pool.ntp.org"
@@ -103,24 +128,39 @@ dns:
   nameserver:
     - https://1.1.1.1/dns-query
     - https://8.8.8.8/dns-query
-  # 5. 国内及 fake-ip-filter 中的局域网/门户/NTP/STUN 查询走国内 DNS，不泄露到外部 DoH
+  # 5. 国内及 fake-ip-filter 中的局域网/门户/NTP/STUN/苹果基础服务查询走国内 DNS，不泄露到外部 DoH
+  #    Tailscale MagicDNS (*.ts.net) 交由 100.100.100.100 解析
   #    注意：Mihomo 的 nameserver-policy 中，geosite: 与域名不可混写在同一 key，且每个域名需独立成 key
   nameserver-policy:
     "geosite:cn": &dns_cn
       - 223.5.5.5
       - 119.29.29.29
     "geosite:private": *dns_cn
-    "+.lan": *dns_cn
-    "+.local": *dns_cn
-    "+.home.arpa": *dns_cn
-    "+.localdomain": *dns_cn
+    "+.ts.net":
+      - 100.100.100.100
+    # 非公网本地域名（未命中 /etc/hosts 时直接本地返回 NXDOMAIN，不向公网 DNS 泄露内网主机名）
+    "+.lan": &dns_nx
+      - rcode://name_error
+    "+.local": *dns_nx
+    "+.home.arpa": *dns_nx
+    "+.localdomain": *dns_nx
+    "+.docker.internal": *dns_nx
+    "+.orb.local": *dns_nx
     "localhost.ptlogin2.qq.com": *dns_cn
     "localhost.sec.qq.com": *dns_cn
     "captive.apple.com": *dns_cn
     "wxh.wo.cn": *dns_cn
     "+.msftconnecttest.com": *dns_cn
     "+.msftncsi.com": *dns_cn
-    "time.apple.com": *dns_cn
+    "+.push.apple.com": *dns_cn
+    "+.time.apple.com": *dns_cn
+    "time.*.apple.com": *dns_cn
+    "time-ios.apple.com": *dns_cn
+    "ocsp.apple.com": *dns_cn
+    "ocsp2.apple.com": *dns_cn
+    "mesu.apple.com": *dns_cn
+    "swscan.apple.com": *dns_cn
+    "+.ess.apple.com": *dns_cn
     "time.*.com": *dns_cn
     "ntp.*.com": *dns_cn
     "+.pool.ntp.org": *dns_cn
@@ -411,11 +451,22 @@ rules:
   - RULE-SET,BanProgramAD,REJECT
   - RULE-SET,BanAD,REJECT
 
-  # LAN & China Direct (native GEOSITE/GEOIP private avoids classical IP-CIDR triggering 8.8.8.8 lookup)
+  # LAN, Tailscale, Docker & Local IPv6 Direct (before IPv6 fail-close)
   - GEOSITE,private,DIRECT
   - GEOIP,private,DIRECT,no-resolve
+  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+  - DOMAIN-SUFFIX,ts.net,DIRECT
+  - DOMAIN-SUFFIX,docker.internal,DIRECT
+  - DOMAIN-SUFFIX,orb.local,DIRECT
+  # Explicitly allow IPv6 ULA (Tailscale/Docker), link-local (AirDrop/awdl0), and multicast (mDNS)
+  - IP-CIDR6,fc00::/7,DIRECT,no-resolve
+  - IP-CIDR6,fe80::/10,DIRECT,no-resolve
+  - IP-CIDR6,ff00::/8,DIRECT,no-resolve
   # Fail-close all public IPv6 captured by TUN (prevents native IPv6 leaks on macOS)
   - IP-CIDR6,::/0,REJECT,no-resolve
+  # Tailscale daemons (WireGuard P2P / DERP direct; avoids TUN-in-TUN loops)
+  - PROCESS-NAME,tailscaled,DIRECT
+  - PROCESS-NAME,IPNExtension,DIRECT
   - RULE-SET,ChinaDomain,DIRECT
   - RULE-SET,ChinaMedia,DIRECT
   - RULE-SET,ChinaCompanyIp,DIRECT,no-resolve
@@ -425,6 +476,16 @@ rules:
   - RULE-SET,YouTube,YOUTUBE
   - RULE-SET,AI,AI
   - RULE-SET,CustomDirect,DIRECT
+  # macOS system daemons (placed after AI to match Shadowrocket custom-direct precedence and avoid hijacking Apple Intelligence)
+  - PROCESS-NAME,apsd,DIRECT
+  - PROCESS-NAME,trustd,DIRECT
+  - PROCESS-NAME,captiveagent,DIRECT
+  - PROCESS-NAME,timed,DIRECT
+  - PROCESS-NAME,sharingd,DIRECT
+  - PROCESS-NAME,locationd,DIRECT
+  - PROCESS-NAME,com.apple.geod,DIRECT
+  - PROCESS-NAME,findmydeviced,DIRECT
+  - PROCESS-NAME,findmylocateagent,DIRECT
   - RULE-SET,iCloud,ICLOUD
   - RULE-SET,BiliBili,BILIBILI
   - RULE-SET,SteamCN,DIRECT
