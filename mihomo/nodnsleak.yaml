@@ -90,7 +90,7 @@ dns:
   # 1. Bootstrap DNS（纯 IP）：仅用于解析下方域名型 DoH 服务器本身
   default-nameserver:
     - 223.5.5.5
-    - 114.114.114.114
+    - 119.29.29.29
   # 2. 机场节点入口专用 DNS（对应 Shadowrocket 的 proxy-dns-server）
   proxy-server-nameserver:
     - https://radar.rlose.com/api-query
