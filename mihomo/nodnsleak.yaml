@@ -12,8 +12,9 @@ bind-address: "127.0.0.1"
 mode: rule
 log-level: info
 # Keep top-level ipv6 enabled so macOS TUN hijacks IPv6 routes (ipv6: false leaves
-# en0's native IPv6 default route exposed). DNS AAAA stays off (dns.ipv6: false) and
-# public IPv6 traffic is rejected in rules.
+# en0's native IPv6 default route exposed). dns.ipv6: false blocks OS/app AAAA queries;
+# proxy-providers.Airport.override.ip-version: ipv4 stops AAAA on proxy/UDP resolution;
+# public IPv6 traffic captured by TUN is rejected in rules.
 ipv6: true
 unified-delay: true
 tcp-concurrent: true
@@ -124,6 +125,8 @@ dns:
   direct-nameserver:
     - 223.5.5.5
     - 119.29.29.29
+  # 让 DirectResolver 也遵循下方 nameserver-policy（防止经 HTTP/SOCKS 端口直连 *.ts.net / *.orb.local / *.lan 时泄露到 223.5.5.5）
+  direct-nameserver-follow-policy: true
   # 4. 代理侧/兜底 DoH（IP 型 DoH 免受国内 DNS 污染，配合 respect-rules: true 走代理）
   nameserver:
     - https://1.1.1.1/dns-query
@@ -186,6 +189,9 @@ proxy-providers:
       url: http://cp.cloudflare.com/generate_204
       interval: 300
       timeout: 5000
+    # 代理节点及 UDP(QUIC) ResolveUDP 仅解析 IPv4（避免顶层 ipv6: true 触发代理侧冗余 AAAA 查询）
+    override:
+      ip-version: ipv4
 
 # =============================================================================
 # Proxy Groups (Aligned with shadowrocket/nodnsleak.conf)
