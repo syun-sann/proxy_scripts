@@ -10,14 +10,17 @@ mixed-port: 7890
 allow-lan: false
 bind-address: "127.0.0.1"
 mode: rule
-log-level: info
+log-level: warning
 # Keep top-level ipv6 enabled so macOS TUN hijacks IPv6 routes (ipv6: false leaves
 # en0's native IPv6 default route exposed). dns.ipv6: false blocks OS/app AAAA queries;
+# dns.ipv6-timeout caps internal DirectResolver AAAA waits;
 # proxy-providers.Airport.override.ip-version: ipv4 stops AAAA on proxy/UDP resolution;
 # public IPv6 traffic captured by TUN is rejected in rules.
 ipv6: true
 unified-delay: true
 tcp-concurrent: true
+keep-alive-idle: 15
+keep-alive-interval: 15
 find-process-mode: strict
 
 geodata-mode: true
@@ -49,10 +52,15 @@ sniffer:
   skip-domain:
     - "Mijia Cloud"
     - "+.push.apple.com"
+    - "+.local"
+    - "+.ts.net"
+    - "+.orb.local"
 
 tun:
   enable: true
   stack: system
+  # Match standard Ethernet/Wi-Fi MTU to prevent PMTUD black-holing & mid-page stalls from default 9000 MTU on macOS
+  mtu: 1500
   dns-hijack:
     - "any:53"
     - "tcp://any:53"
@@ -75,9 +83,12 @@ dns:
   enable: true
   listen: 127.0.0.1:1053
   ipv6: false
+  ipv6-timeout: 50
+  cache-algorithm: arc
   respect-rules: true
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
+  fake-ip-filter-mode: blacklist
   fake-ip-filter:
     # 局域网 / 本地域名（+. 已涵盖子域与根域）
     - "+.lan"
@@ -86,8 +97,10 @@ dns:
     - "+.localdomain"
     - "localhost.ptlogin2.qq.com"
     - "localhost.sec.qq.com"
-    # Tailscale MagicDNS / Docker / OrbStack 本地开发域名
+    # Tailscale MagicDNS / 控制面与 DERP / Docker / OrbStack 本地开发域名
     - "+.ts.net"
+    - "+.tailscale.com"
+    - "+.tailscale.io"
     - "+.docker.internal"
     - "+.orb.local"
     # 门户认证与网络连通性检测
@@ -141,6 +154,8 @@ dns:
     "geosite:private": *dns_cn
     "+.ts.net":
       - 100.100.100.100
+    "+.tailscale.com": *dns_cn
+    "+.tailscale.io": *dns_cn
     # 非公网本地域名（未命中 /etc/hosts 时直接本地返回 NXDOMAIN，不向公网 DNS 泄露内网主机名）
     "+.lan": &dns_nx
       - rcode://name_error
@@ -188,7 +203,7 @@ proxy-providers:
       enable: true
       url: http://cp.cloudflare.com/generate_204
       interval: 300
-      timeout: 5000
+      timeout: 3000
     # 代理节点及 UDP(QUIC) ResolveUDP 仅解析 IPv4（避免顶层 ipv6: true 触发代理侧冗余 AAAA 查询）
     override:
       ip-version: ipv4
@@ -197,12 +212,14 @@ proxy-providers:
 # Proxy Groups (Aligned with shadowrocket/nodnsleak.conf)
 # =============================================================================
 _fallback_base: &fallback_base
-  type: fallback
+  type: url-test
   use:
     - Airport
   url: http://cp.cloudflare.com/generate_204
-  interval: 300
-  timeout: 5000
+  interval: 600
+  timeout: 3000
+  tolerance: 120
+  lazy: true
 
 proxy-groups:
   # Service groups (Aligned 1:1 with shadowrocket/nodnsleak.conf; first item is default)
@@ -462,6 +479,8 @@ rules:
   - GEOIP,private,DIRECT,no-resolve
   - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
   - DOMAIN-SUFFIX,ts.net,DIRECT
+  - DOMAIN-SUFFIX,tailscale.com,DIRECT
+  - DOMAIN-SUFFIX,tailscale.io,DIRECT
   - DOMAIN-SUFFIX,docker.internal,DIRECT
   - DOMAIN-SUFFIX,orb.local,DIRECT
   # Explicitly allow IPv6 ULA (Tailscale/Docker), link-local (AirDrop/awdl0), and multicast (mDNS)
@@ -470,15 +489,20 @@ rules:
   - IP-CIDR6,ff00::/8,DIRECT,no-resolve
   # Fail-close all public IPv6 captured by TUN (prevents native IPv6 leaks on macOS)
   - IP-CIDR6,::/0,REJECT,no-resolve
-  # Tailscale daemons (WireGuard P2P / DERP direct; avoids TUN-in-TUN loops)
-  - PROCESS-NAME,tailscaled,DIRECT
-  - PROCESS-NAME,IPNExtension,DIRECT
   - RULE-SET,ChinaDomain,DIRECT
   - RULE-SET,ChinaMedia,DIRECT
   - RULE-SET,ChinaCompanyIp,DIRECT,no-resolve
   - RULE-SET,ChinaIp,DIRECT,no-resolve
 
+  # Tailscale daemons placed AFTER China direct rules (so domestic web traffic skips macOS sysctl
+  # socket-table scans under find-process-mode: strict) and BEFORE AI (prevents Vultr AS20473
+  # in rules/ai.list from hijacking Tailscale raw-IP DERP/STUN/WireGuard P2P traffic).
+  - PROCESS-NAME,tailscaled,DIRECT
+  - PROCESS-NAME,IPNExtension,DIRECT
+
   # Custom & Service Rules
+  # Force YouTube onto TCP HTTP/2 (avoids QUIC/UDP QoS, UDP-over-TCP collapse, and Base.ResolveUDP CDN mismatch)
+  - AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,YouTube)),REJECT
   - RULE-SET,YouTube,YOUTUBE
   - RULE-SET,AI,AI
   - RULE-SET,CustomDirect,DIRECT
@@ -500,6 +524,9 @@ rules:
   - RULE-SET,Spotify,SPOTIFY
   - RULE-SET,Microsoft,MICROSOFT
   - RULE-SET,Zoom,ZOOM
+
+  # China domain catch-all (catches modern CN domains/CDNs missing from ACL4SSR before Fake-IP skips GEOIP,CN,no-resolve)
+  - GEOSITE,cn,DIRECT
 
   # GEOIP (all with no-resolve)
   - GEOIP,CN,DIRECT,no-resolve

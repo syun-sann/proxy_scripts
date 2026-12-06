@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import re
 import sys
 from pathlib import Path
 
@@ -21,6 +22,10 @@ TEMPLATE_CONFIG = MIHOMO_DIR / "nodnsleak.yaml"
 LOCAL_CONFIG = MIHOMO_DIR / "nodnsleak.local.yaml"
 ENV_FILE = REPO_ROOT / ".env"
 SUBSCRIPTION_PLACEHOLDER = "YOUR_SUBSCRIPTION_URL"
+SUBSCRIPTION_URL_LINE_RE = re.compile(
+    rf'^(\s*url:\s*["\']?){re.escape(SUBSCRIPTION_PLACEHOLDER)}(["\']?\s*)$',
+    re.MULTILINE,
+)
 
 SUPPORTED_SHADOWROCKET_TYPES = {
     "DOMAIN",
@@ -150,9 +155,9 @@ def check_template_config() -> list[str]:
         return [f"{TEMPLATE_CONFIG.relative_to(REPO_ROOT)}: template config not found"]
 
     text = TEMPLATE_CONFIG.read_text(encoding="utf-8")
-    if SUBSCRIPTION_PLACEHOLDER not in text:
+    if not SUBSCRIPTION_URL_LINE_RE.search(text):
         errors.append(
-            f"{TEMPLATE_CONFIG.relative_to(REPO_ROOT)}: missing '{SUBSCRIPTION_PLACEHOLDER}' placeholder "
+            f"{TEMPLATE_CONFIG.relative_to(REPO_ROOT)}: missing 'url: \"{SUBSCRIPTION_PLACEHOLDER}\"' placeholder "
             "(do not put real subscription URLs in the tracked template; use .env instead)"
         )
 
@@ -191,7 +196,7 @@ def render_local_config() -> None:
         return
 
     template = TEMPLATE_CONFIG.read_text(encoding="utf-8")
-    rendered = template.replace(SUBSCRIPTION_PLACEHOLDER, sub_url)
+    rendered = SUBSCRIPTION_URL_LINE_RE.sub(lambda m: f"{m.group(1)}{sub_url}{m.group(2)}", template)
     banner = "# Auto-generated local config from mihomo/nodnsleak.yaml + .env (gitignored)\n"
     LOCAL_CONFIG.write_text(banner + rendered, encoding="utf-8")
     print(f"BUILT {LOCAL_CONFIG.relative_to(REPO_ROOT)}: injected SUBSCRIPTION_URL from .env")
