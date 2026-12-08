@@ -78,6 +78,7 @@ tun:
     - fc00::/7
     - fe80::/10
     - ff00::/8
+    - fd7a:115c:a1e0::/48
 
 dns:
   enable: true
