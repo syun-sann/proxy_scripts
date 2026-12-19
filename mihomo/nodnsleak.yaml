@@ -259,19 +259,6 @@ proxy-groups:
       - 🇹🇼FALLBACK
       - DIRECT
 
-  - name: MICROSOFT
-    type: select
-    use:
-      - Airport
-    proxies:
-      - 🇭🇰FALLBACK
-      - FINAL
-      - 🇸🇬FALLBACK
-      - 🇯🇵FALLBACK
-      - 🇺🇸FALLBACK
-      - 🇹🇼FALLBACK
-      - DIRECT
-
   - name: STEAM
     type: select
     use:
@@ -440,10 +427,6 @@ rule-providers:
     <<: *pr_classical
     url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Spotify/Spotify_No_Resolve.yaml
     path: ./ruleset/Spotify.yaml
-  Microsoft:
-    <<: *pr_classical
-    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Microsoft/Microsoft_No_Resolve.yaml
-    path: ./ruleset/Microsoft.yaml
 
   # Custom Rule Sets (generated from rules/*.list via scripts/build_mihomo.py)
   AI:
@@ -512,7 +495,6 @@ rules:
   - RULE-SET,Steam,STEAM
   - RULE-SET,Twitter,TWITTER
   - RULE-SET,Spotify,SPOTIFY
-  - RULE-SET,Microsoft,MICROSOFT
 
   # China domain catch-all (catches modern CN domains/CDNs missing from ACL4SSR before Fake-IP skips GEOIP,CN,no-resolve)
   - GEOSITE,cn,DIRECT
