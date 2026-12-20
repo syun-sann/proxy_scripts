@@ -268,6 +268,13 @@ def extract_airport_dns_and_hosts(yaml_text: str) -> tuple[list[str], list[tuple
     return doh_urls, hosts
 
 
+FETCH_USER_AGENTS = (
+    "FlClash/v0.9.6",
+    "clash-verge/v2.2.0",
+    "Clash/1.18.0",
+)
+
+
 def load_airport_yaml(sub_url: str, airport_file: Path | None, allow_fetch: bool) -> tuple[str | None, str]:
     """Load raw airport YAML from a local file or by fetching SUBSCRIPTION_URL."""
     if airport_file is not None:
@@ -279,20 +286,34 @@ def load_airport_yaml(sub_url: str, airport_file: Path | None, allow_fetch: bool
     if not allow_fetch:
         return None, ""
 
-    req = urllib.request.Request(
-        sub_url,
-        headers={"User-Agent": "clash.meta"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return resp.read().decode("utf-8", errors="replace"), "SUBSCRIPTION_URL"
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    last_text: str | None = None
+    last_err: Exception | None = None
+    for ua in FETCH_USER_AGENTS:
+        req = urllib.request.Request(sub_url, headers={"User-Agent": ua})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                text = resp.read().decode("utf-8", errors="replace")
+            last_text = text
+            doh_urls, hosts = extract_airport_dns_and_hosts(text)
+            if doh_urls or hosts:
+                return text, f"SUBSCRIPTION_URL ({ua})"
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_err = exc
+
+    if last_text is not None:
         print(
-            f"WARN  could not fetch SUBSCRIPTION_URL to sync airport hosts/DoH ({exc}); "
-            "pass --airport-yaml <file> or set AIRPORT_CONFIG_FILE in .env to sync offline",
+            "WARN  fetched SUBSCRIPTION_URL, but it did not contain Clash dns/hosts metadata; "
+            "pass --airport-yaml /path/to/SS-ID.yaml or set AIRPORT_CONFIG_FILE in .env",
             file=sys.stderr,
         )
-        return None, ""
+        return last_text, "SUBSCRIPTION_URL"
+
+    print(
+        f"WARN  could not fetch SUBSCRIPTION_URL to sync airport hosts/DoH ({last_err}); "
+        "pass --airport-yaml /path/to/SS-ID.yaml or set AIRPORT_CONFIG_FILE in .env to sync offline",
+        file=sys.stderr,
+    )
+    return None, ""
 
 
 def inject_proxy_server_nameserver(config_text: str, doh_urls: list[str]) -> str:
@@ -394,6 +415,8 @@ def render_local_config(airport_yaml_arg: str | None = None, allow_fetch: bool =
     details = ["injected SUBSCRIPTION_URL from .env"]
     if doh_urls or airport_hosts:
         details.append(f"synced {len(doh_urls)} DoH + {len(airport_hosts)} hosts from {source_label}")
+    else:
+        details.append("WARNING: 0 airport DoH/hosts synced (use --airport-yaml /path/to/SS-ID.yaml)")
     print(f"BUILT {LOCAL_CONFIG.relative_to(REPO_ROOT)}: {', '.join(details)}")
 
 
