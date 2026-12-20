@@ -79,6 +79,7 @@ tun:
 
 dns:
   enable: true
+  use-hosts: true
   listen: 127.0.0.1:1053
   ipv6: false
   ipv6-timeout: 50
@@ -101,6 +102,10 @@ dns:
     - "+.tailscale.io"
     - "+.docker.internal"
     - "+.orb.local"
+    # 机场入口与专属 DoH 域名（避免被 Fake-IP 拦截导致节点解析失败）
+    - "+.hotssid.com"
+    - "+.dirvt.com"
+    - "+.rlose.com"
     # 门户认证与网络连通性检测
     - "captive.apple.com"
     - "wxh.wo.cn"
@@ -128,10 +133,10 @@ dns:
   default-nameserver:
     - 223.5.5.5
     - 119.29.29.29
-  # 2. 机场节点入口专用 DNS（对应 Shadowrocket 的 proxy-dns-server）
+  # 2. 机场节点入口专用 DNS（对应 Shadowrocket 的 proxy-dns-server；build_mihomo.py 会自动注入订阅中的专属路径）
   proxy-server-nameserver:
-    - https://radar.rlose.com/api-query
     - https://zone.rlose.com:39933/api-query
+    - https://radar.rlose.com/api-query
   # 3. 直连网站 DNS（macOS TUN 劫持 53 端口后用 system 会自环导致全部 DIRECT 报 Other error，须用纯 IP）
   direct-nameserver:
     - 223.5.5.5

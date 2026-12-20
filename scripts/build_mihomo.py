@@ -12,6 +12,8 @@ import argparse
 import ipaddress
 import re
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -184,8 +186,183 @@ def check_template_config() -> list[str]:
     return errors
 
 
-def render_local_config() -> None:
-    """Render gitignored mihomo/nodnsleak.local.yaml using SUBSCRIPTION_URL from .env."""
+def _strip_yaml_quotes(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        return value[1:-1]
+    return value
+
+
+def extract_airport_dns_and_hosts(yaml_text: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """Extract DoH nameservers (dns.nameserver) and top-level hosts mappings from an airport Clash YAML."""
+    doh_urls: list[str] = []
+    hosts: list[tuple[str, str]] = []
+    seen_doh: set[str] = set()
+    seen_hosts: set[str] = set()
+
+    section: str | None = None
+    in_dns_nameserver = False
+    ns_indent = 0
+
+    for raw_line in yaml_text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if indent == 0:
+            in_dns_nameserver = False
+            key_part = stripped.split(":", 1)[0].strip()
+            rest = stripped.split(":", 1)[1].strip() if ":" in stripped else ""
+            if key_part == "dns":
+                section = "dns"
+            elif key_part == "hosts":
+                section = "hosts"
+                if rest.startswith("{") and rest.endswith("}"):
+                    for item in rest[1:-1].split(","):
+                        if ":" not in item:
+                            continue
+                        k, v = item.split(":", 1)
+                        host = _strip_yaml_quotes(k)
+                        target = _strip_yaml_quotes(v)
+                        if host and target and host.lower() != "localhost" and host not in seen_hosts:
+                            seen_hosts.add(host)
+                            hosts.append((host, target))
+            else:
+                section = None
+            continue
+
+        if section == "dns":
+            if in_dns_nameserver:
+                if indent <= ns_indent and not stripped.startswith("-"):
+                    in_dns_nameserver = False
+                elif stripped.startswith("-"):
+                    val = _strip_yaml_quotes(stripped[1:].strip())
+                    if val.startswith("https://") and val not in seen_doh:
+                        seen_doh.add(val)
+                        doh_urls.append(val)
+                    continue
+
+            if stripped.startswith("nameserver:"):
+                rest = stripped.split(":", 1)[1].strip()
+                if rest.startswith("[") and rest.endswith("]"):
+                    for item in rest[1:-1].split(","):
+                        val = _strip_yaml_quotes(item)
+                        if val.startswith("https://") and val not in seen_doh:
+                            seen_doh.add(val)
+                            doh_urls.append(val)
+                else:
+                    in_dns_nameserver = True
+                    ns_indent = indent
+
+        elif section == "hosts":
+            if ":" not in stripped or stripped.startswith("-"):
+                continue
+            k, v = stripped.split(":", 1)
+            host = _strip_yaml_quotes(k)
+            target = _strip_yaml_quotes(v.split(" #", 1)[0])
+            if host and target and host.lower() != "localhost" and host not in seen_hosts:
+                seen_hosts.add(host)
+                hosts.append((host, target))
+
+    return doh_urls, hosts
+
+
+def load_airport_yaml(sub_url: str, airport_file: Path | None, allow_fetch: bool) -> tuple[str | None, str]:
+    """Load raw airport YAML from a local file or by fetching SUBSCRIPTION_URL."""
+    if airport_file is not None:
+        if not airport_file.exists():
+            print(f"WARN  airport YAML not found: {airport_file}", file=sys.stderr)
+            return None, ""
+        return airport_file.read_text(encoding="utf-8"), str(airport_file)
+
+    if not allow_fetch:
+        return None, ""
+
+    req = urllib.request.Request(
+        sub_url,
+        headers={"User-Agent": "clash.meta"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.read().decode("utf-8", errors="replace"), "SUBSCRIPTION_URL"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        print(
+            f"WARN  could not fetch SUBSCRIPTION_URL to sync airport hosts/DoH ({exc}); "
+            "pass --airport-yaml <file> or set AIRPORT_CONFIG_FILE in .env to sync offline",
+            file=sys.stderr,
+        )
+        return None, ""
+
+
+def inject_proxy_server_nameserver(config_text: str, doh_urls: list[str]) -> str:
+    """Replace dns.proxy-server-nameserver items with airport personalized DoH URLs."""
+    if not doh_urls:
+        return config_text
+
+    lines = config_text.splitlines(keepends=True)
+    out: list[str] = []
+    i = 0
+    replaced = False
+    while i < len(lines):
+        line = lines[i]
+        if not replaced and line.strip() == "proxy-server-nameserver:":
+            indent = len(line) - len(line.lstrip(" "))
+            item_indent = " " * (indent + 2)
+            out.append(line)
+            i += 1
+            while i < len(lines):
+                nxt = lines[i]
+                nxt_stripped = nxt.strip()
+                nxt_indent = len(nxt) - len(nxt.lstrip(" "))
+                if nxt_stripped.startswith("-") and nxt_indent >= indent:
+                    i += 1
+                else:
+                    break
+            for url in doh_urls:
+                out.append(f"{item_indent}- {url}\n")
+            replaced = True
+            continue
+        out.append(line)
+        i += 1
+    return "".join(out)
+
+
+def inject_hosts(config_text: str, hosts: list[tuple[str, str]]) -> str:
+    """Append airport hosts entries under the top-level hosts: block."""
+    if not hosts:
+        return config_text
+
+    lines = config_text.splitlines(keepends=True)
+    out: list[str] = []
+    i = 0
+    injected = False
+    while i < len(lines):
+        line = lines[i]
+        if not injected and line.startswith("hosts:"):
+            out.append(line)
+            i += 1
+            existing_keys: set[str] = set()
+            while i < len(lines):
+                nxt = lines[i]
+                if nxt.strip() == "" or (not nxt.startswith(" ") and not nxt.startswith("#")):
+                    break
+                if ":" in nxt and not nxt.strip().startswith("#"):
+                    existing_keys.add(_strip_yaml_quotes(nxt.split(":", 1)[0]))
+                out.append(nxt)
+                i += 1
+            for host, target in hosts:
+                if host not in existing_keys:
+                    out.append(f"  {host}: {target}\n")
+            injected = True
+            continue
+        out.append(line)
+        i += 1
+    return "".join(out)
+
+
+def render_local_config(airport_yaml_arg: str | None = None, allow_fetch: bool = True) -> None:
+    """Render gitignored mihomo/nodnsleak.local.yaml using SUBSCRIPTION_URL and airport hosts/DoH."""
     env = load_dotenv(ENV_FILE)
     sub_url = env.get("SUBSCRIPTION_URL", "").strip()
     if not sub_url or sub_url == SUBSCRIPTION_PLACEHOLDER:
@@ -195,16 +372,43 @@ def render_local_config() -> None:
         )
         return
 
+    airport_path_str = airport_yaml_arg or env.get("AIRPORT_CONFIG_FILE", "").strip()
+    airport_file = Path(airport_path_str).expanduser() if airport_path_str else None
+    airport_text, source_label = load_airport_yaml(sub_url, airport_file, allow_fetch=allow_fetch)
+
+    doh_urls: list[str] = []
+    airport_hosts: list[tuple[str, str]] = []
+    if airport_text:
+        doh_urls, airport_hosts = extract_airport_dns_and_hosts(airport_text)
+
     template = TEMPLATE_CONFIG.read_text(encoding="utf-8")
     rendered = SUBSCRIPTION_URL_LINE_RE.sub(lambda m: f"{m.group(1)}{sub_url}{m.group(2)}", template)
+    if doh_urls:
+        rendered = inject_proxy_server_nameserver(rendered, doh_urls)
+    if airport_hosts:
+        rendered = inject_hosts(rendered, airport_hosts)
+
     banner = "# Auto-generated local config from mihomo/nodnsleak.yaml + .env (gitignored)\n"
     LOCAL_CONFIG.write_text(banner + rendered, encoding="utf-8")
-    print(f"BUILT {LOCAL_CONFIG.relative_to(REPO_ROOT)}: injected SUBSCRIPTION_URL from .env")
+
+    details = ["injected SUBSCRIPTION_URL from .env"]
+    if doh_urls or airport_hosts:
+        details.append(f"synced {len(doh_urls)} DoH + {len(airport_hosts)} hosts from {source_label}")
+    print(f"BUILT {LOCAL_CONFIG.relative_to(REPO_ROOT)}: {', '.join(details)}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build and validate Mihomo rule-providers from rules/*.list")
     parser.add_argument("--check", action="store_true", help="Validate without writing; fail if out of sync")
+    parser.add_argument(
+        "--airport-yaml",
+        help="Path to a locally downloaded airport YAML to extract personalized DoH and hosts offline",
+    )
+    parser.add_argument(
+        "--no-fetch",
+        action="store_true",
+        help="Do not fetch SUBSCRIPTION_URL when rendering nodnsleak.local.yaml",
+    )
     args = parser.parse_args()
 
     list_files = sorted(RULES_DIR.glob("*.list"))
@@ -257,7 +461,7 @@ def main() -> int:
         return 1
 
     if not args.check:
-        render_local_config()
+        render_local_config(airport_yaml_arg=args.airport_yaml, allow_fetch=not args.no_fetch)
 
     print("\nAll rules and template config validated successfully.")
     return 0
