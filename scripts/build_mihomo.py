@@ -193,10 +193,11 @@ def _strip_yaml_quotes(value: str) -> str:
     return value
 
 
-def extract_airport_dns_and_hosts(yaml_text: str) -> tuple[list[str], list[tuple[str, str]]]:
-    """Extract DoH nameservers (dns.nameserver) and top-level hosts mappings from an airport Clash YAML."""
+def extract_airport_bundle(yaml_text: str) -> tuple[list[str], list[tuple[str, str]], list[str]]:
+    """Extract DoH nameservers, top-level hosts mappings, and raw proxies lines from an airport Clash YAML."""
     doh_urls: list[str] = []
     hosts: list[tuple[str, str]] = []
+    proxy_lines: list[str] = []
     seen_doh: set[str] = set()
     seen_hosts: set[str] = set()
 
@@ -216,6 +217,8 @@ def extract_airport_dns_and_hosts(yaml_text: str) -> tuple[list[str], list[tuple
             rest = stripped.split(":", 1)[1].strip() if ":" in stripped else ""
             if key_part == "dns":
                 section = "dns"
+            elif key_part == "proxies":
+                section = "proxies"
             elif key_part == "hosts":
                 section = "hosts"
                 if rest.startswith("{") and rest.endswith("}"):
@@ -255,6 +258,9 @@ def extract_airport_dns_and_hosts(yaml_text: str) -> tuple[list[str], list[tuple
                     in_dns_nameserver = True
                     ns_indent = indent
 
+        elif section == "proxies":
+            proxy_lines.append(raw_line)
+
         elif section == "hosts":
             if ":" not in stripped or stripped.startswith("-"):
                 continue
@@ -265,7 +271,48 @@ def extract_airport_dns_and_hosts(yaml_text: str) -> tuple[list[str], list[tuple
                 seen_hosts.add(host)
                 hosts.append((host, target))
 
-    return doh_urls, hosts
+    return doh_urls, hosts, proxy_lines
+
+
+def resolve_proxy_host_aliases(proxy_lines: list[str], hosts: list[tuple[str, str]]) -> tuple[list[str], int]:
+    """Expand domain-to-domain hosts aliases directly into proxy server fields.
+
+    Mihomo and Concord only expand domain-to-domain `hosts` aliases inside the local DNS listener
+    (`dns.listen`), not in direct `proxy-server-nameserver` lookups. Rewriting `server` to the
+    aliased domain (while preserving `sni`) lets `proxy-server-nameserver` resolve the exact
+    personalized entry IP directly without bouncing through `dns.listen` or routing normal DNS
+    through the airport's DoH.
+    """
+    alias_map: dict[str, str] = {}
+    for host, target in hosts:
+        # Only follow domain-to-domain aliases (skip literal IP targets)
+        try:
+            ipaddress.ip_address(target)
+        except ValueError:
+            alias_map[host.lower()] = target
+
+    if not alias_map:
+        return proxy_lines, 0
+
+    server_re = re.compile(r'(\bserver:\s*)(["\']?)([^,\s}"\']+)(["\']?)')
+    rewritten_count = 0
+
+    def _replace_server(match: re.Match[str]) -> str:
+        nonlocal rewritten_count
+        prefix, q1, host_val, q2 = match.groups()
+        target = alias_map.get(host_val.lower())
+        if not target:
+            return match.group(0)
+        # Follow chained aliases safely
+        seen = {host_val.lower()}
+        while target.lower() in alias_map and target.lower() not in seen:
+            seen.add(target.lower())
+            target = alias_map[target.lower()]
+        rewritten_count += 1
+        return f"{prefix}{q1}{target}{q2}"
+
+    resolved_lines = [server_re.sub(_replace_server, line) for line in proxy_lines]
+    return resolved_lines, rewritten_count
 
 
 FETCH_USER_AGENTS = (
@@ -283,7 +330,7 @@ def load_airport_yaml(sub_url: str, airport_file: Path | None, allow_fetch: bool
             return None, ""
         return airport_file.read_text(encoding="utf-8"), str(airport_file)
 
-    if not allow_fetch:
+    if not allow_fetch or not sub_url or sub_url == SUBSCRIPTION_PLACEHOLDER:
         return None, ""
 
     last_text: str | None = None
@@ -294,22 +341,22 @@ def load_airport_yaml(sub_url: str, airport_file: Path | None, allow_fetch: bool
             with urllib.request.urlopen(req, timeout=15) as resp:
                 text = resp.read().decode("utf-8", errors="replace")
             last_text = text
-            doh_urls, hosts = extract_airport_dns_and_hosts(text)
-            if doh_urls or hosts:
+            doh_urls, hosts, proxy_lines = extract_airport_bundle(text)
+            if doh_urls or hosts or proxy_lines:
                 return text, f"SUBSCRIPTION_URL ({ua})"
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             last_err = exc
 
     if last_text is not None:
         print(
-            "WARN  fetched SUBSCRIPTION_URL, but it did not contain Clash dns/hosts metadata; "
+            "WARN  fetched SUBSCRIPTION_URL, but it did not contain Clash proxies/dns/hosts; "
             "pass --airport-yaml /path/to/SS-ID.yaml or set AIRPORT_CONFIG_FILE in .env",
             file=sys.stderr,
         )
         return last_text, "SUBSCRIPTION_URL"
 
     print(
-        f"WARN  could not fetch SUBSCRIPTION_URL to sync airport hosts/DoH ({last_err}); "
+        f"WARN  could not fetch SUBSCRIPTION_URL to sync airport config ({last_err}); "
         "pass --airport-yaml /path/to/SS-ID.yaml or set AIRPORT_CONFIG_FILE in .env to sync offline",
         file=sys.stderr,
     )
@@ -382,39 +429,94 @@ def inject_hosts(config_text: str, hosts: list[tuple[str, str]]) -> str:
     return "".join(out)
 
 
+def replace_provider_with_inline_proxies(config_text: str, proxy_lines: list[str]) -> str:
+    """Replace proxy-providers: with inline proxies: and switch `use: [Airport]` to `include-all-proxies: true`."""
+    if not proxy_lines:
+        return config_text
+
+    lines = config_text.splitlines(keepends=True)
+    out: list[str] = []
+    i = 0
+    replaced_providers = False
+    while i < len(lines):
+        line = lines[i]
+        if not replaced_providers and line.startswith("proxy-providers:"):
+            out.append("proxies:\n")
+            for p_line in proxy_lines:
+                out.append(f"{p_line.rstrip()}\n")
+            i += 1
+            while i < len(lines):
+                nxt = lines[i]
+                if nxt.strip() != "" and not nxt.startswith(" ") and not nxt.startswith("#"):
+                    break
+                if nxt.startswith("# ==="):
+                    break
+                i += 1
+            out.append("\n")
+            replaced_providers = True
+            continue
+        out.append(line)
+        i += 1
+
+    merged = "".join(out)
+    # Replace `use:\n    - Airport` blocks in proxy-groups and _fallback_base with `include-all-proxies: true`
+    merged = re.sub(
+        r"^([ ]+)use:\n\1  - Airport\n",
+        r"\1include-all-proxies: true\n",
+        merged,
+        flags=re.MULTILINE,
+    )
+    return merged
+
+
 def render_local_config(airport_yaml_arg: str | None = None, allow_fetch: bool = True) -> None:
-    """Render gitignored mihomo/nodnsleak.local.yaml using SUBSCRIPTION_URL and airport hosts/DoH."""
+    """Render gitignored mihomo/nodnsleak.local.yaml from mihomo/nodnsleak.yaml + airport YAML / .env."""
     env = load_dotenv(ENV_FILE)
     sub_url = env.get("SUBSCRIPTION_URL", "").strip()
-    if not sub_url or sub_url == SUBSCRIPTION_PLACEHOLDER:
+    airport_path_str = airport_yaml_arg or env.get("AIRPORT_CONFIG_FILE", "").strip()
+    airport_file = Path(airport_path_str).expanduser() if airport_path_str else None
+
+    if airport_file is None and (not sub_url or sub_url == SUBSCRIPTION_PLACEHOLDER):
         print(
             f"SKIP  {LOCAL_CONFIG.relative_to(REPO_ROOT)}: "
-            "copy .env.example to .env and set SUBSCRIPTION_URL to auto-generate local config"
+            "set SUBSCRIPTION_URL in .env or pass --airport-yaml /path/to/SS-ID.yaml"
         )
         return
 
-    airport_path_str = airport_yaml_arg or env.get("AIRPORT_CONFIG_FILE", "").strip()
-    airport_file = Path(airport_path_str).expanduser() if airport_path_str else None
     airport_text, source_label = load_airport_yaml(sub_url, airport_file, allow_fetch=allow_fetch)
 
     doh_urls: list[str] = []
     airport_hosts: list[tuple[str, str]] = []
+    proxy_lines: list[str] = []
+    rewritten_servers = 0
     if airport_text:
-        doh_urls, airport_hosts = extract_airport_dns_and_hosts(airport_text)
+        doh_urls, airport_hosts, proxy_lines = extract_airport_bundle(airport_text)
+        proxy_lines, rewritten_servers = resolve_proxy_host_aliases(proxy_lines, airport_hosts)
 
     template = TEMPLATE_CONFIG.read_text(encoding="utf-8")
-    rendered = SUBSCRIPTION_URL_LINE_RE.sub(lambda m: f"{m.group(1)}{sub_url}{m.group(2)}", template)
+    rendered = template
+    if proxy_lines:
+        rendered = replace_provider_with_inline_proxies(rendered, proxy_lines)
+    elif sub_url and sub_url != SUBSCRIPTION_PLACEHOLDER:
+        rendered = SUBSCRIPTION_URL_LINE_RE.sub(lambda m: f"{m.group(1)}{sub_url}{m.group(2)}", rendered)
+
     if doh_urls:
         rendered = inject_proxy_server_nameserver(rendered, doh_urls)
     if airport_hosts:
         rendered = inject_hosts(rendered, airport_hosts)
 
-    banner = "# Auto-generated local config from mihomo/nodnsleak.yaml + .env (gitignored)\n"
+    banner = "# Auto-generated local config from mihomo/nodnsleak.yaml + airport config (gitignored)\n"
     LOCAL_CONFIG.write_text(banner + rendered, encoding="utf-8")
 
-    details = ["injected SUBSCRIPTION_URL from .env"]
+    details: list[str] = []
+    if proxy_lines:
+        details.append(
+            f"inlined {len(proxy_lines)} proxies ({rewritten_servers} server aliases resolved) from {source_label}"
+        )
+    else:
+        details.append("injected SUBSCRIPTION_URL from .env")
     if doh_urls or airport_hosts:
-        details.append(f"synced {len(doh_urls)} DoH + {len(airport_hosts)} hosts from {source_label}")
+        details.append(f"synced {len(doh_urls)} DoH + {len(airport_hosts)} hosts")
     else:
         details.append("WARNING: 0 airport DoH/hosts synced (use --airport-yaml /path/to/SS-ID.yaml)")
     print(f"BUILT {LOCAL_CONFIG.relative_to(REPO_ROOT)}: {', '.join(details)}")
