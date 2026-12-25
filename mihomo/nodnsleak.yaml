@@ -479,8 +479,9 @@ rules:
   - PROCESS-NAME,IPNExtension,DIRECT
 
   # Custom & Service Rules
-  # Force YouTube onto TCP HTTP/2 (avoids QUIC/UDP QoS, UDP-over-TCP collapse, and Base.ResolveUDP CDN mismatch)
-  - AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,YouTube)),REJECT
+  # Block QUIC (UDP/443) after LAN/China-direct/Tailscale to force TCP HTTP/2 on proxy traffic
+  # (avoids QUIC/UDP QoS, QUIC-over-TCP collapse on AnyTLS, and Base.ResolveUDP CDN mismatch)
+  - AND,((NETWORK,udp),(DST-PORT,443)),REJECT
   - RULE-SET,YouTube,YOUTUBE
   - RULE-SET,AI,AI
   - RULE-SET,CustomDirect,DIRECT
