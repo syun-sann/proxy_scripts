@@ -75,7 +75,6 @@ tun:
     - fc00::/7
     - fe80::/10
     - ff00::/8
-    - fd7a:115c:a1e0::/48
 
 dns:
   enable: true
@@ -485,16 +484,6 @@ rules:
   - RULE-SET,YouTube,YOUTUBE
   - RULE-SET,AI,AI
   - RULE-SET,CustomDirect,DIRECT
-  # macOS system daemons (placed after AI to match Shadowrocket custom-direct precedence and avoid hijacking Apple Intelligence)
-  - PROCESS-NAME,apsd,DIRECT
-  - PROCESS-NAME,trustd,DIRECT
-  - PROCESS-NAME,captiveagent,DIRECT
-  - PROCESS-NAME,timed,DIRECT
-  - PROCESS-NAME,sharingd,DIRECT
-  - PROCESS-NAME,locationd,DIRECT
-  - PROCESS-NAME,com.apple.geod,DIRECT
-  - PROCESS-NAME,findmydeviced,DIRECT
-  - PROCESS-NAME,findmylocateagent,DIRECT
   - RULE-SET,iCloud,ICLOUD
   - RULE-SET,BiliBili,BILIBILI
   - RULE-SET,SteamCN,DIRECT

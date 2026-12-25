@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -48,6 +49,21 @@ SUPPORTED_SHADOWROCKET_TYPES = {
 MIHOMO_UNSUPPORTED_TYPES = {"USER-AGENT"}
 NO_RESOLVE_REQUIRED_TYPES = {"IP-CIDR", "IP-CIDR6", "IP-ASN", "GEOIP"}
 
+# Map Shadowrocket USER-AGENT patterns to equivalent macOS Mihomo PROCESS-NAME rules
+# so Mihomo classical rule-providers stay single-sourced from rules/*.list.
+USER_AGENT_TO_PROCESS_NAME: dict[str, tuple[str, ...]] = {
+    "com.apple.trustd*": ("trustd",),
+    "locationd*": ("locationd",),
+    "geod*": ("com.apple.geod",),
+    "*findmyiphone?": ("findmydeviced",),
+    "findmyiphone*": ("findmydeviced",),
+    "*com.apple.mobileme.fmip1": ("findmydeviced",),
+    "fmdclient*": ("findmydeviced",),
+    "fmfd*": ("findmylocateagent",),
+    "findmyfriends*": ("findmylocateagent",),
+    "fmflocatord*": ("findmylocateagent",),
+}
+
 
 def convert_list_file(src: Path) -> tuple[str, dict[str, int], list[str]]:
     """Parse a Shadowrocket .list file and return (yaml_content, stats, errors)."""
@@ -55,6 +71,7 @@ def convert_list_file(src: Path) -> tuple[str, dict[str, int], list[str]]:
     stats = {
         "total_in": 0,
         "written": 0,
+        "converted_ua": 0,
         "dropped_ua": 0,
         "upgraded_ipv6": 0,
         "deduped": 0,
@@ -84,7 +101,18 @@ def convert_list_file(src: Path) -> tuple[str, dict[str, int], list[str]]:
         stats["total_in"] += 1
 
         if rule_type in MIHOMO_UNSUPPORTED_TYPES:
-            stats["dropped_ua"] += 1
+            mapped_procs = USER_AGENT_TO_PROCESS_NAME.get(parts[1].lower())
+            if not mapped_procs:
+                stats["dropped_ua"] += 1
+                continue
+            stats["converted_ua"] += 1
+            for proc in mapped_procs:
+                normalized = f"PROCESS-NAME,{proc}"
+                if normalized in seen:
+                    stats["deduped"] += 1
+                    continue
+                seen.add(normalized)
+                rules.append(normalized)
             continue
 
         value = parts[1]
@@ -240,14 +268,14 @@ def extract_airport_bundle(yaml_text: str) -> tuple[list[str], list[tuple[str, s
                 if indent <= ns_indent and not stripped.startswith("-"):
                     in_dns_nameserver = False
                 elif stripped.startswith("-"):
-                    val = _strip_yaml_quotes(stripped[1:].strip())
+                    val = _strip_yaml_quotes(stripped[1:].split(" #", 1)[0].strip())
                     if val.startswith("https://") and val not in seen_doh:
                         seen_doh.add(val)
                         doh_urls.append(val)
                     continue
 
-            if stripped.startswith("nameserver:"):
-                rest = stripped.split(":", 1)[1].strip()
+            if stripped.startswith("nameserver:") or stripped.startswith("proxy-server-nameserver:"):
+                rest = stripped.split(":", 1)[1].split(" #", 1)[0].strip()
                 if rest.startswith("[") and rest.endswith("]"):
                     for item in rest[1:-1].split(","):
                         val = _strip_yaml_quotes(item)
@@ -318,8 +346,36 @@ def resolve_proxy_host_aliases(proxy_lines: list[str], hosts: list[tuple[str, st
 FETCH_USER_AGENTS = (
     "FlClash/v0.9.6",
     "clash-verge/v2.2.0",
+    "mihomo/1.19.0",
+    "clash.meta",
     "Clash/1.18.0",
 )
+
+
+def _fetch_subscription_text(sub_url: str, user_agent: str) -> tuple[str | None, str | None]:
+    """Fetch subscription text via urllib, falling back to system curl (handles macOS SSL certs)."""
+    req = urllib.request.Request(sub_url, headers={"User-Agent": user_agent})
+    urllib_err: str | None = None
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.read().decode("utf-8", errors="replace"), None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        urllib_err = str(exc)
+
+    try:
+        proc = subprocess.run(
+            ["curl", "-fsSL", "--max-time", "15", "-A", user_agent, sub_url],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            return proc.stdout, None
+        curl_err = proc.stderr.strip() or f"curl exited {proc.returncode}"
+        return None, f"urllib: {urllib_err}; curl: {curl_err}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"urllib: {urllib_err}; curl: {exc}"
 
 
 def load_airport_yaml(sub_url: str, airport_file: Path | None, allow_fetch: bool) -> tuple[str | None, str]:
@@ -333,19 +389,29 @@ def load_airport_yaml(sub_url: str, airport_file: Path | None, allow_fetch: bool
     if not allow_fetch or not sub_url or sub_url == SUBSCRIPTION_PLACEHOLDER:
         return None, ""
 
+    best_text: str | None = None
+    best_label = ""
+    best_score = (0, 0, 0)
     last_text: str | None = None
-    last_err: Exception | None = None
+    last_err: str | None = None
+
     for ua in FETCH_USER_AGENTS:
-        req = urllib.request.Request(sub_url, headers={"User-Agent": ua})
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                text = resp.read().decode("utf-8", errors="replace")
-            last_text = text
-            doh_urls, hosts, proxy_lines = extract_airport_bundle(text)
-            if doh_urls or hosts or proxy_lines:
-                return text, f"SUBSCRIPTION_URL ({ua})"
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            last_err = exc
+        text, err = _fetch_subscription_text(sub_url, ua)
+        if text is None:
+            last_err = err
+            continue
+        last_text = text
+        doh_urls, hosts, proxy_lines = extract_airport_bundle(text)
+        score = (1 if doh_urls else 0, 1 if hosts else 0, 1 if proxy_lines else 0)
+        if score > best_score:
+            best_score = score
+            best_text = text
+            best_label = f"SUBSCRIPTION_URL ({ua})"
+        if score == (1, 1, 1):
+            return text, f"SUBSCRIPTION_URL ({ua})"
+
+    if best_text is not None:
+        return best_text, best_label
 
     if last_text is not None:
         print(
@@ -567,7 +633,8 @@ def main() -> int:
         print(
             f"{'CHECK' if args.check else 'BUILT'} {dest.relative_to(REPO_ROOT)}: "
             f"{stats['written']} rules "
-            f"(in={stats['total_in']}, dropped_ua={stats['dropped_ua']}, "
+            f"(in={stats['total_in']}, converted_ua={stats['converted_ua']}, "
+            f"dropped_ua={stats['dropped_ua']}, "
             f"upgraded_ipv6={stats['upgraded_ipv6']}, deduped={stats['deduped']})"
         )
 

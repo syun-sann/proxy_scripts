@@ -1,6 +1,5 @@
 #custum_direct_list|no_dns_leak Use with no leak config
 
-DOMAIN,p.tencentmusic.com
 DOMAIN-SUFFIX,tencentmusic.com
 DOMAIN-KEYWORD,xescdn
 DOMAIN-SUFFIX,xesimg.com
@@ -58,17 +57,9 @@ DOMAIN-SUFFIX,cdn-apple.com
 DOMAIN-SUFFIX,lcdn-locator.apple.com
 DOMAIN-SUFFIX,devimages-cdn.apple.com
 DOMAIN-SUFFIX,gdmf.apple.com
-DOMAIN,aod-ssl.itunes.apple.com
-DOMAIN,aod.itunes.apple.com
-DOMAIN,audio-ssl.itunes.apple.com
-DOMAIN,audio.itunes.apple.com
-DOMAIN,mvod.itunes.apple.com
-DOMAIN,streamingaudio.itunes.apple.com
 DOMAIN-SUFFIX,applemusic.com
 DOMAIN-SUFFIX,blobstore.apple.com
 DOMAIN-SUFFIX,music.apple.com
-DOMAIN,1-courier.push.apple.com
-DOMAIN,1-courier.sandbox.push.apple.com
 DOMAIN,lcdn-registration.apple.com
 DOMAIN,st11p01su-lcdnreg.isu.apple.com.akadns.net
 DOMAIN,facetime-apple-com.we.apple-dns.net
@@ -112,6 +103,8 @@ DOMAIN,cdsassets.apple.com
 DOMAIN,sse-ws.apple.com
 DOMAIN-SUFFIX,support.apple.com
 DOMAIN,books-personalization-server.apple.com
+DOMAIN,captive.apple.com
+DOMAIN,ocsp.apple.com
 DOMAIN,ocsp2.apple.com
 DOMAIN,events-delivery.apple.com
 DOMAIN,time.apple.com
